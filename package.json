@@ -1,0 +1,14 @@
+{
+  "name": "duo-showdown",
+  "version": "2.0.0",
+  "private": true,
+  "description": "A lightweight, local-network-ready two-player arcade showdown",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  },
+  "engines": { "node": ">=18" }
+}
