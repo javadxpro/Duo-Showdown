@@ -11,13 +11,15 @@ const MIME = { '.html':'text/html; charset=utf-8', '.css':'text/css; charset=utf
 const rooms = new Map();
 const games = 20;
 const cleanName = value => String(value || 'Player').replace(/[<>\u0000-\u001f]/g, '').trim().slice(0, 18) || 'Player';
+const cleanRoomName = value => String(value || '').replace(/[<>\u0000-\u001f]/g, '').replace(/\s+/g,' ').trim().slice(0,24);
+const roomKeyFor = value => cleanRoomName(value).normalize('NFKC').toLocaleLowerCase();
 const send = (ws, obj) => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj)); };
 function snapshot(room) {
-  return { type:'state', room:room.code, host:room.host, status:room.status, match:room.match ? { bestOf:room.match.bestOf, history:room.match.history, round:room.match.round, complete:room.match.complete, roundWinner:room.match.roundWinner } : null, players:[...room.players.values()].map(p => ({ id:p.id, name:p.name, avatar:p.avatar, ready:p.ready, connected:!!p.ws, wins:p.wins, losses:p.losses, total:p.total })) };
+  return { type:'state', room:room.name, host:room.host, status:room.status, match:room.match ? { bestOf:room.match.bestOf, history:room.match.history, round:room.match.round, complete:room.match.complete, roundWinner:room.match.roundWinner } : null, players:[...room.players.values()].map(p => ({ id:p.id, name:p.name, avatar:p.avatar, ready:p.ready, connected:!!p.ws, wins:p.wins, losses:p.losses, total:p.total })) };
 }
 function broadcast(room) { const state = snapshot(room); room.players.forEach(p => send(p.ws, state)); }
-function roomCode() { let code; do { code = crypto.randomBytes(3).toString('hex').toUpperCase(); } while (rooms.has(code)); return code; }
 function finishRound(room) {
+  if (room.roundTimer) { clearTimeout(room.roundTimer); room.roundTimer=null; }
   const r = room.match?.round;
   if (!r || r.done || ![...room.players.values()].every(p => r.scores[p.id] !== undefined)) return;
   r.done = true;
@@ -35,27 +37,29 @@ function handle(ws, msg) {
   if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
   if (msg.type === 'create') {
     const playerId = typeof msg.playerId === 'string' && /^[\w-]{8,80}$/.test(msg.playerId) ? msg.playerId : crypto.randomUUID();
-    const code = roomCode();
+    const name = cleanRoomName(msg.roomName), key = roomKeyFor(name);
+    if (!key) return send(ws,{type:'error',message:'Enter a room name first.'});
+    if (rooms.has(key)) return send(ws,{type:'error',message:'That room name is already in use. Choose another.'});
     const p = { id:playerId, name:cleanName(msg.name), avatar:String(msg.avatar || '🦊').slice(0,8), ready:true, ws, wins:0, losses:0, total:0 };
-    const room = { code, host:playerId, status:'lobby', players:new Map([[playerId,p]]), match:null, created:Date.now() };
-    rooms.set(code, room); ws.roomCode=code; ws.playerId=playerId; send(ws,{ type:'created', code, playerId }); broadcast(room); return;
+    const room = { code:key, name, host:playerId, status:'lobby', players:new Map([[playerId,p]]), match:null, created:Date.now() };
+    rooms.set(key, room); ws.roomKey=key; ws.playerId=playerId; send(ws,{ type:'created', roomName:name, playerId }); broadcast(room); return;
   }
   if (msg.type === 'join') {
-    const code=String(msg.code || '').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,6); const room=rooms.get(code);
-    if (!room) return send(ws,{type:'error',message:'Room not found. Check the 6-character code.'});
+    const key=roomKeyFor(msg.roomName); const room=rooms.get(key);
+    if (!room) return send(ws,{type:'error',message:'Room not found. Check the room name.'});
     const playerId = typeof msg.playerId === 'string' && /^[\w-]{8,80}$/.test(msg.playerId) ? msg.playerId : crypto.randomUUID();
     let p=room.players.get(playerId);
     if (!p && room.players.size >= 2) return send(ws,{type:'error',message:'This room is full.'});
     if (!p) { p={id:playerId,name:cleanName(msg.name),avatar:String(msg.avatar || '🐼').slice(0,8),ready:false,ws,wins:0,losses:0,total:0}; room.players.set(playerId,p); }
     else { p.ws=ws; p.name=cleanName(msg.name || p.name); p.avatar=String(msg.avatar || p.avatar).slice(0,8); }
-    ws.roomCode=code; ws.playerId=playerId; send(ws,{type:'joined',code,playerId}); broadcast(room); return;
+    ws.roomKey=key; ws.playerId=playerId; send(ws,{type:'joined',roomName:room.name,playerId}); broadcast(room); return;
   }
-  const room=rooms.get(ws.roomCode); const player=room?.players.get(ws.playerId);
+  const room=rooms.get(ws.roomKey); const player=room?.players.get(ws.playerId);
   if (!room || !player || player.ws !== ws) return;
   if (msg.type === 'leave') {
     if (room.host === player.id) { room.players.forEach(p=>{ if(p.id!==player.id)send(p.ws,{type:'closed',message:'The host closed this room.'}); }); rooms.delete(room.code); }
     else { room.players.delete(player.id); room.match=null; room.status='lobby'; const host=room.players.get(room.host); if(host)host.ready=true; broadcast(room); }
-    ws.roomCode=null; ws.playerId=null; return;
+    ws.roomKey=null; ws.playerId=null; return;
   }
   if (msg.type === 'profile') { player.name=cleanName(msg.name); player.avatar=String(msg.avatar || '🎮').slice(0,8); broadcast(room); }
   if (msg.type === 'ready' && room.status==='lobby') { player.ready=!!msg.ready; broadcast(room); }
@@ -81,6 +85,7 @@ function handle(ws, msg) {
   }
 }
 function beginRound(room, requested) {
+  if (room.roundTimer) { clearTimeout(room.roundTimer); room.roundTimer=null; }
   let game=Number(requested);
   if (!Number.isInteger(game) || game<0 || game>=games || room.match.used.includes(game)) {
     const available=Array.from({length:games},(_,i)=>i).filter(i=>!room.match.used.includes(i));
@@ -102,5 +107,5 @@ const server=http.createServer((req,res)=>{
   fs.readFile(file,(err,data)=>{ if(err){res.writeHead(404,{'content-type':'text/plain; charset=utf-8'});return res.end('Not found');} res.writeHead(200,{'content-type':MIME[path.extname(file)]||'application/octet-stream','x-content-type-options':'nosniff','cache-control':'no-cache'});res.end(data); });
 });
 const wss=new WebSocketServer({server,maxPayload:4096});
-wss.on('connection',ws=>{ws.on('message',raw=>{try{handle(ws,JSON.parse(raw.toString()));}catch{send(ws,{type:'error',message:'Could not process that message.'});}});ws.on('close',()=>{const room=rooms.get(ws.roomCode);const p=room?.players.get(ws.playerId);if(p?.ws===ws){p.ws=null;broadcast(room);if(room.players.size===1&&room.status==='lobby')setTimeout(()=>{if(room.players.size===1&&!room.players.values().next().value.ws)rooms.delete(room.code);},120000);}});});
+wss.on('connection',ws=>{ws.on('message',raw=>{try{handle(ws,JSON.parse(raw.toString()));}catch{send(ws,{type:'error',message:'Could not process that message.'});}});ws.on('close',()=>{const room=rooms.get(ws.roomKey);const p=room?.players.get(ws.playerId);if(p?.ws===ws){p.ws=null;broadcast(room);if(room.players.size===1&&room.status==='lobby')setTimeout(()=>{if(room.players.size===1&&!room.players.values().next().value.ws)rooms.delete(room.code);},120000);}});});
 server.listen(PORT,'0.0.0.0',()=>console.log(`Duo Showdown ready on http://0.0.0.0:${PORT}`));
