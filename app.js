@@ -81,7 +81,7 @@
     const gameChoices=DUO_GAMES.filter(game=>!state.match.history.some(item=>item.game===game.id));
     const controls=canAdvance?`<div class="next-round-controls"><select id="round-game-choice" aria-label="مینی‌گیم بعدی"><option value="random">راند بعدی: تصادفی</option>${gameChoices.map(game=>`<option value="${game.id}">${game.icon} ${game.name}</option>`).join('')}</select><button class="btn btn-primary" id="next-round">${soloMode?'تمرین بعدی':'راند بعدی'} <span>←</span></button></div>`:'<div class="waiting-message">میزبان راند بعدی را شروع می‌کند <span class="dots"><i></i><i></i><i></i></span></div>';
     $('#playfield').innerHTML=`<div class="round-summary">${ps.map(p=>`<div><span>${escapeHTML(p.avatar)}</span><b>${escapeHTML(p.name)}</b><strong>${r.scores[p.id]??0}</strong></div>`).join('')}</div><div class="wrap-actions">${controls}</div>`;
-    $('#stage-timer').textContent='✓';$('#game-progress').textContent='راند به پایان رسید';$('#round-score').innerHTML='';
+    $('#stage-timer').textContent='✓';$('#game-progress').textContent='راند به پایان رسید';$('#round-score b').textContent=Number(r.scores[profile.playerId]??0).toLocaleString('fa-IR');
     if(!canAdvance)return;
     const preferred=$('#game-mode').value==='selected'?$('#selected-game').value:'random';
     $('#round-game-choice').value=[...$('#round-game-choice').options].some(o=>o.value===preferred)?preferred:'random';
